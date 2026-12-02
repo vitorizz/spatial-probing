@@ -1,4 +1,10 @@
-# TODO: pin exact versions once the Colab setup works
+# Lower bounds. The notebooks filter these lines by name and by ">=", so keep that form.
+# Versions used for the reported results (Colab, Tesla T4, Python 3.13; full list in
+# results/evaluation_final/environment_*.txt):
+#   torch 2.14.1+cu130 (Colab's build, not installed from this file), torchvision 0.29.1+cu130,
+#   transformers 5.22.1, accelerate 1.15.0, peft 0.21.2, datasets 4.8.5, pycocotools 2.0.11,
+#   scikit-learn 1.6.1, numpy 2.4.6, pandas 2.2.3, matplotlib 3.10.0, pillow 11.3.0,
+#   gdown 5.2.2, tqdm 4.67.3, pyyaml 6.0.3
 torch>=2.1
 torchvision>=0.16
 transformers>=4.49
