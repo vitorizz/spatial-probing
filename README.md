@@ -6,22 +6,28 @@ relation is present in the hidden states, pick a layer set from the probe curve 
 rule fixed in advance, and fine-tune only those layers with LoRA on automatically
 labelled COCO questions.
 
-Milestone result: the depth relation is linearly decodable at every layer from 19 to 36
-(probe accuracy 1.0) while the model gets 0.5% of What'sUp depth questions right. Adapting
-only the last 8 blocks on 2,864 COCO questions takes What'sUp depth from 0.5% to 60.8%
-without hurting lateral accuracy, VSR or POPE.
+Final result: the depth relation is linearly decodable from layer 19 to the last layer
+(probe accuracy at least 98%, and 1.0 from layer 23 on) while the model gets 0.5% of What'sUp
+depth questions right. LoRA on 11,996 COCO questions repairs this wherever it is applied:
+86.8% depth accuracy with the probe-selected last 8 blocks, and 100% with all 36 blocks or
+with 8 random blocks, without hurting lateral accuracy, VSR or POPE. The probe-selected
+blocks are not the best choice, and probes on the fine-tuned models are almost unchanged:
+fine-tuning changed the readout, not the representation.
 
-| Benchmark | Metric | Base (%) | + LoRA (%) | Change (pp) | 95% CI |
-| --- | --- | ---: | ---: | ---: | --- |
-| What'sUp | accuracy | 50.00 | 80.39 | +30.39 | [+26.72, +34.07] |
-| What'sUp | lateral | 99.51 | 100.00 | +0.49 | [+0.00, +1.47] |
-| What'sUp | depth | 0.49 | 60.78 | +60.29 | [+52.94, +67.65] |
-| VSR zeroshot test | accuracy | 81.83 | 82.08 | +0.25 | [-1.49, +1.97] |
-| POPE random | accuracy | 88.27 | 90.73 | +2.47 | [+1.83, +3.10] |
-| POPE random | F1 | 86.85 | 89.96 | +3.11 | [+2.35, +3.87] |
+| Model | What'sUp (%) | lateral | depth | VSR zeroshot test | POPE random | POPE F1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base | 50.00 | 99.51 | 0.49 | 81.83 | 88.27 | 86.85 |
+| LoRA targeted (blocks 28-35) | 93.38 | 100.00 | 86.76 | 82.08 | 90.97 | 90.26 |
+| LoRA all 36 blocks | 100.00 | 100.00 | 100.00 | 80.44 | 90.67 | 89.88 |
+| LoRA 8 random blocks | 100.00 | 100.00 | 100.00 | 82.32 | 89.87 | 88.91 |
 
-Intervals are paired bootstraps over image groups (object pairs for What'sUp), 2,000 draws.
-Full tables, predictions and the milestone artifacts are under [`results/`](results/);
+Random blocks beat the targeted blocks on What'sUp depth by +13.24 pp, 95% CI [+8.82, +17.66].
+No adapter changes VSR (every interval includes zero). Intervals are paired bootstraps over
+image groups (object pairs for What'sUp), 2,000 draws. Each adapter was trained once.
+
+The milestone adapter (targeted blocks, an earlier 2,864-question dataset) reached 60.78%
+depth accuracy; its tables are in `results/evaluation_milestone_vision_fp32/`.
+Full tables, predictions, probe curves and training logs are under [`results/`](results/);
 decisions and observed facts are in [NOTES.md](NOTES.md).
 
 ## Setup
@@ -31,7 +37,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Model runs need a 16 GB GPU; we use a Colab T4 through the two notebooks below. On Colab,
+Model runs need a 16 GB GPU; we use a Colab T4 through the notebooks below. On Colab,
 install without torch so the preinstalled CUDA build stays (`grep -v '^torch' requirements.txt`),
 and run `pip uninstall -y torchao` (it blocks peft). Offline tests:
 
@@ -72,7 +78,7 @@ S = layers 29-36, PEFT blocks 28-35. The file refuses to overwrite itself.
 ```bash
 python -m src.data.coco_spatial exclude                                   # COCO ids used by VSR/POPE
 python -m src.data.coco_spatial pairs --split val2017
-python -m src.data.coco_spatial pairs --split train2017 --max-images 1500
+python -m src.data.coco_spatial pairs --split train2017 --max-images 12000   # 1500 for the milestone set
 python -m src.data.coco_spatial download --split val2017                  # and train2017
 python -m src.data.coco_spatial depth --split val2017                     # Depth Anything V2, and train2017
 python -m src.data.coco_spatial check-depth --split val2017               # confirms larger = closer
@@ -83,17 +89,21 @@ Writes `data/coco_spatial/{train,val}.jsonl` and `stats.json`. Left/right comes 
 centres, front/behind from median predicted depth per object; images that appear in VSR or
 POPE are excluded, and the script asserts it. Settings are in `configs/coco_spatial.yaml`.
 
-**4. Targeted LoRA**
+**4. LoRA: targeted blocks and two controls**
 
 ```bash
-python -m src.train_lora --config configs/lora_targeted.yaml               # full run
+python -m src.train_lora --config configs/lora_targeted.yaml               # probe-selected blocks 28-35
+python -m src.train_lora --config configs/lora_all.yaml                    # control: all 36 blocks
+python -m src.train_lora --config configs/lora_random.yaml                 # control: 8 random blocks
 python -m src.train_lora --config configs/lora_targeted.yaml --max-examples 200   # smoke test
 ```
 
-LoRA r=16 on q/k/v/o of the selected blocks only, answer-only loss, one epoch. Writes
+LoRA r=16 on q/k/v/o of the chosen blocks only, answer-only loss, one epoch. The three runs
+share data, data order and seed. Writes
 `runs/<run_name>/{adapter/, train_log.csv, val_curve.csv, config.yaml, lora_modules.txt}`,
-checkpoints every 200 steps and resumes if interrupted. `layers: all` or `random` in the
-config gives the comparison runs. Colab launcher: [notebooks/train_lora.ipynb](notebooks/train_lora.ipynb).
+checkpoints every 200 steps and resumes if interrupted. Colab launcher:
+[notebooks/train_lora.ipynb](notebooks/train_lora.ipynb). The logs of the three final runs
+are in `results/training_final/`.
 
 **5. Hand check of the training labels**
 
@@ -117,19 +127,41 @@ python -m src.data.prepare --dataset pope
 python -m src.eval --dataset whatsup
 python -m src.eval --dataset vsr  --variant zeroshot --split test --annotations data/vsr/zeroshot/test.jsonl --image-root data/coco
 python -m src.eval --dataset pope --variant random --annotations data/pope/coco_pope_random.json --image-root data/coco
-# repeat each with --adapter runs/lora_targeted_milestone/adapter
+# repeat each with --adapter runs/<run_name>/adapter --model-name <run_name>
+# for lora_targeted, lora_all and lora_random
 
-python -m src.stats --baseline results/metrics/base_*.json --adapter results/metrics/adapted_*.json --out results/comparisons
+python -m src.stats --baseline results/metrics/base_*.json --adapter results/metrics/lora_targeted_*.json --out results/comparisons/lora_targeted_vs_base
+# one adapter against another (here random against targeted):
+python -m src.stats --adapter-baseline --baseline results/metrics/lora_targeted_*.json --adapter results/metrics/lora_random_*.json --out results/comparisons/lora_random_vs_targeted
 ```
 
 `--limit 8` on `eval` gives a smoke run. The evaluator runs the vision encoder in fp32
-(fp16 produced non-finite scores on the T4) and the language model in fp16, for both models.
-Colab notebook: [notebooks/evaluate.ipynb](notebooks/evaluate.ipynb).
+(fp16 produced non-finite scores on the T4) and the language model in fp16, for every model.
+Colab notebooks: [notebooks/evaluate_final.ipynb](notebooks/evaluate_final.ipynb) for the
+three final adapters, [notebooks/evaluate.ipynb](notebooks/evaluate.ipynb) for the milestone.
+Final results are in `results/evaluation_final/`.
+
+**7. Probing the fine-tuned models**
+
+```bash
+python -m src.extract_hidden --adapter runs/lora_targeted/adapter --model-name lora_targeted
+python -m src.probe --model-name lora_targeted
+# repeat for lora_all and lora_random
+```
+
+Colab notebook: [notebooks/probe_adapters.ipynb](notebooks/probe_adapters.ipynb). Probe curves
+and summaries are in `results/probing_final/`.
+
+**8. Report figures**
+
+```bash
+python report/make_figures.py       # rebuilds report/figures/ from the files under results/
+```
 
 ## Repo map
 
 ```text
-configs/              base.yaml (shared), coco_spatial.yaml, lora_targeted.yaml
+configs/              base.yaml (shared), coco_spatial.yaml, lora_targeted.yaml, lora_all.yaml, lora_random.yaml
 src/common.py         config, paths (local or Drive), seeding
 src/model_utils.py    model loading, prompt, option scoring, adapter loading
 src/data/whatsup.py   What'sUp download and checks
@@ -141,9 +173,13 @@ src/train_lora.py     LoRA training
 src/handcheck.py      review gallery;  src/handcheck_summary.py combines the exports
 src/data/{vsr,pope,prepare}.py  evaluation data
 src/eval.py           baseline/adapter evaluation;  src/stats.py paired comparison
-notebooks/            train_lora.ipynb, evaluate.ipynb (Colab)
+notebooks/            train_lora, evaluate (milestone), evaluate_final, probe_adapters (Colab)
+report/               make_figures.py and the report figures it builds
+results/evaluation_final/   final predictions, metrics and comparisons for the three adapters
+results/probing_final/      probe curves of the three fine-tuned models
+results/training_final/     training and validation logs of the three final runs
 results/milestone/    probing, data, training and hand-check artifacts for the milestone
-results/evaluation_milestone_vision_fp32/  predictions, metrics and comparison tables
+results/evaluation_milestone_vision_fp32/  base-model and milestone predictions, metrics and comparisons
 tests/                offline tests (fake model, synthetic images)
 docs/INTEGRATION.md   interfaces between the three parts
 ```
@@ -153,5 +189,5 @@ docs/INTEGRATION.md   interfaces between the three parts
 | | Owns |
 | --- | --- |
 | Siddharth Paul | model_utils, What'sUp, hidden-state extraction, probes, layer selection |
-| Vito Rizzuto | repo setup, COCO question generator, LoRA training, hand-check sample |
+| Vito Rizzuto | repo setup, COCO question generator, LoRA training, hand-check sample, final evaluation, adapter probing, report figures |
 | Connor Cihula | VSR/POPE loaders, evaluation, paired comparison, hand-check gallery |
